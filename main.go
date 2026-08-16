@@ -1,4 +1,4 @@
-// Command listener: runs predefined commands triggered over HTTP.
+// Runlet: runs predefined commands triggered over HTTP.
 package main
 
 import (
@@ -67,9 +67,9 @@ func main() {
 	if *port != 0 {
 		cfg.Listen = overridePort(cfg.Listen, *port)
 	}
-	s := &server{cfg: cfg, token: os.Getenv("CMD_LISTENER_TOKEN"), timeout: *defTimeout}
+	s := &server{cfg: cfg, token: os.Getenv("RUNLET_TOKEN"), timeout: *defTimeout}
 	if s.token == "" {
-		log.Println("WARNING: CMD_LISTENER_TOKEN not set - auth disabled")
+		log.Println("WARNING: RUNLET_TOKEN not set - auth disabled")
 	}
 
 	mux := http.NewServeMux()

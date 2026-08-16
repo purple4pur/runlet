@@ -1,4 +1,4 @@
-module cmd-listener
+module runlet
 
 go 1.22
 

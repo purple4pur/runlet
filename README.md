@@ -1,4 +1,4 @@
-# cmd-listener
+# runlet
 
 HTTP server runs predefined local commands. Returns JSON: output, exit code, elapsed ms.
 
@@ -10,8 +10,8 @@ HTTP server runs predefined local commands. Returns JSON: output, exit code, ela
 ## Run
 
 ```sh
-go build -o cmd-listener .
-CMD_LISTENER_TOKEN=secret ./cmd-listener --config config.yaml
+go build -o runlet .
+RUNLET_TOKEN=secret ./runlet --config config.yaml
 ```
 
 Flags (`-x` and `--x` same):
@@ -67,7 +67,7 @@ commands:
 - timeout kills whole process group — script children cannot outlive it
 - single-line `cmd` stays direct exec, no shell — `|` block opts into shell mode
 
-Token from `CMD_LISTENER_TOKEN` env var, not config file. Unset = auth disabled + warning log.
+Token from `RUNLET_TOKEN` env var, not config file. Unset = auth disabled + warning log.
 
 ## API
 
@@ -98,11 +98,11 @@ Response:
 ## Docker
 
 ```sh
-docker build -t cmd-listener .
+docker build -t runlet .
 docker run -d -p 8080:8080 \
-  -e CMD_LISTENER_TOKEN=secret \
-  -v /path/to/config.yaml:/etc/cmd-listener/config.yaml:ro \
-  cmd-listener
+  -e RUNLET_TOKEN=secret \
+  -v /path/to/config.yaml:/etc/runlet/config.yaml:ro \
+  runlet
 ```
 
 Base image `alpine:3.20`, not scratch — commands need busybox tools and shell. Only static binaries? Switch final stage to `scratch`, shave ~4 MB.
@@ -113,22 +113,22 @@ Listener and commands run with container user. Non-root via `--user UID:GID`:
 
 ```sh
 docker run -d -p 8080:8080 --user 1000:1000 \
-  -e CMD_LISTENER_TOKEN=secret \
-  -v /path/to/config.yaml:/etc/cmd-listener/config.yaml:ro \
-  cmd-listener
+  -e RUNLET_TOKEN=secret \
+  -v /path/to/config.yaml:/etc/runlet/config.yaml:ro \
+  runlet
 ```
 
 ```yaml
 # docker-compose.yml
 services:
-  cmd-listener:
-    image: cmd-listener
+  runlet:
+    image: runlet
     ports: ["8080:8080"]
     user: "1000:1000"
     environment:
-      - CMD_LISTENER_TOKEN=secret
+      - RUNLET_TOKEN=secret
     volumes:
-      - /path/to/config.yaml:/etc/cmd-listener/config.yaml:ro
+      - /path/to/config.yaml:/etc/runlet/config.yaml:ro
 ```
 
 - image needs no writable files — any UID/GID works
@@ -146,7 +146,7 @@ services:
 ## Develop
 
 ```sh
-go build -o cmd-listener .   # static binary
+go build -o runlet .   # static binary
 go test ./...                # 16 tests: run, exit codes, auth, timeout, output cap, multi-line
 go vet ./...
 ```
