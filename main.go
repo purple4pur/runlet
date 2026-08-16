@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -99,6 +100,9 @@ func loadConfig(path string) (*config, error) {
 		if c.Cmd == "" {
 			return nil, fmt.Errorf("config: command %q missing cmd", name)
 		}
+		if strings.Contains(c.Cmd, "\n") && len(c.Args) > 0 {
+			return nil, fmt.Errorf("config: command %q: args not allowed with multi-line cmd", name)
+		}
 		if c.Timeout != "" {
 			if _, err := time.ParseDuration(c.Timeout); err != nil {
 				return nil, fmt.Errorf("config: command %q: %v", name, err)
@@ -106,6 +110,13 @@ func loadConfig(path string) (*config, error) {
 		}
 	}
 	return &cfg, nil
+}
+
+// script wraps a multi-line cmd block for sh, GitHub Actions style:
+// fail on first error. pipefail is not POSIX and dash exits the script
+// when asked for it, so it's left to the block author.
+func script(block string) string {
+	return "set -e\n" + block
 }
 
 // overridePort swaps the port in a listen address, keeping the host.
@@ -146,13 +157,33 @@ func (s *server) handleRun(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 
-	proc := exec.CommandContext(ctx, c.Cmd, c.Args...)
+	cmdName, cmdArgs := c.Cmd, c.Args
+	if strings.Contains(c.Cmd, "\n") {
+		cmdName, cmdArgs = "sh", []string{"-c", script(c.Cmd)}
+	}
+	proc := exec.CommandContext(ctx, cmdName, cmdArgs...)
 	proc.Dir = c.Dir
+	proc.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	out, errBuf := &cappedWriter{left: defaultCap}, &cappedWriter{left: defaultCap}
 	proc.Stdout, proc.Stderr = out, errBuf
 
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			if proc.Process != nil {
+				// CommandContext kills only the direct process. Kill the
+				// whole group so children can't outlive the timeout — and
+				// so pipes held by them close, letting Run() return.
+				syscall.Kill(-proc.Process.Pid, syscall.SIGKILL)
+			}
+		case <-done:
+		}
+	}()
+
 	start := time.Now()
 	runErr := proc.Run()
+	close(done)
 
 	res := result{Ms: time.Since(start).Milliseconds(), At: start.UTC().Format(time.RFC3339)}
 	switch {

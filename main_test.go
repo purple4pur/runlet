@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,15 +16,22 @@ const testDefaultTimeout = 200 * time.Millisecond
 
 func newTestServer(t *testing.T, token string) *httptest.Server {
 	t.Helper()
-	cfg := &config{
+	return serve(t, token, &config{
 		Commands: map[string]command{
-			"ok":      {Cmd: "sh", Args: []string{"-c", "echo hello"}, Timeout: "5s"},
-			"fail":    {Cmd: "sh", Args: []string{"-c", "echo boom >&2; exit 3"}},
-			"slow":    {Cmd: "sleep", Args: []string{"2"}},
-			"chatty":  {Cmd: "sh", Args: []string{"-c", "dd if=/dev/zero bs=1048576 count=3 2>/dev/null | tr '\\0' 'a'"}, Timeout: "10s"},
-			"missing": {Cmd: "definitely-not-a-real-binary-xyz"},
+			"ok":       {Cmd: "sh", Args: []string{"-c", "echo hello"}, Timeout: "5s"},
+			"fail":     {Cmd: "sh", Args: []string{"-c", "echo boom >&2; exit 3"}},
+			"slow":     {Cmd: "sleep", Args: []string{"2"}},
+			"chatty":   {Cmd: "sh", Args: []string{"-c", "dd if=/dev/zero bs=1048576 count=3 2>/dev/null | tr '\\0' 'a'"}, Timeout: "10s"},
+			"missing":  {Cmd: "definitely-not-a-real-binary-xyz"},
+			"multi":    {Cmd: "echo one\necho two", Timeout: "5s"},
+			"failfast": {Cmd: "echo start\nexit 7\necho never", Timeout: "5s"},
+			"pipe":     {Cmd: "false | cat\n", Timeout: "5s"},
 		},
-	}
+	})
+}
+
+func serve(t *testing.T, token string, cfg *config) *httptest.Server {
+	t.Helper()
 	s := &server{cfg: cfg, token: token, timeout: testDefaultTimeout}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.handleHealth)
@@ -166,7 +174,7 @@ func TestCommands(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&names); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"chatty", "fail", "missing", "ok", "slow"}
+	want := []string{"chatty", "fail", "failfast", "missing", "multi", "ok", "pipe", "slow"}
 	if strings.Join(names, ",") != strings.Join(want, ",") {
 		t.Errorf("names = %v, want %v", names, want)
 	}
@@ -206,5 +214,87 @@ func TestOverridePort(t *testing.T) {
 		if got := overridePort(tc.listen, tc.port); got != tc.want {
 			t.Errorf("overridePort(%q, %d) = %q, want %q", tc.listen, tc.port, got, tc.want)
 		}
+	}
+}
+
+func TestRunMultiLine(t *testing.T) {
+	ts := newTestServer(t, "")
+	res, _ := post(t, ts.URL+"/run/multi", "")
+	if res.Exit != 0 {
+		t.Errorf("exit = %d, want 0", res.Exit)
+	}
+	if res.Stdout != "one\ntwo\n" {
+		t.Errorf("stdout = %q, want %q", res.Stdout, "one\ntwo\n")
+	}
+}
+
+func TestRunMultiLineFailsFast(t *testing.T) {
+	ts := newTestServer(t, "")
+	res, _ := post(t, ts.URL+"/run/failfast", "")
+	if res.Exit != 7 {
+		t.Errorf("exit = %d, want 7", res.Exit)
+	}
+	if res.Stdout != "start\n" {
+		t.Errorf("stdout = %q, want %q (set -e must stop at exit 7)", res.Stdout, "start\n")
+	}
+	if strings.Contains(res.Stdout, "never") {
+		t.Errorf("stdout = %q, set -e must skip commands after failure", res.Stdout)
+	}
+}
+
+func TestRunMultiLinePipePosix(t *testing.T) {
+	// POSIX sh: a pipeline reports the last command's exit code. pipefail is
+	// not auto-enabled because dash would abort the whole script for it.
+	ts := newTestServer(t, "")
+	res, _ := post(t, ts.URL+"/run/pipe", "")
+	if res.Exit != 0 {
+		t.Fatalf("exit = %d, want 0 (last command in pipeline wins); res=%+v", res.Exit, res)
+	}
+}
+
+func TestRunMultiLineTimeoutKillsChildren(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "child.pid")
+	cfg := &config{Commands: map[string]command{
+		"kid": {Cmd: fmt.Sprintf("sleep 30 &\necho $! > %s\nwait", pidFile)},
+	}}
+	ts := serve(t, "", cfg)
+
+	res, _ := post(t, ts.URL+"/run/kid", "")
+	if !res.Killed {
+		t.Fatal("killed = false, want true")
+	}
+	b, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatalf("read pid file: %v", err)
+	}
+	pid := strings.TrimSpace(string(b))
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if childGone(pid) {
+			return // child reaped by process-group kill
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Errorf("child process %s still alive after timeout kill", pid)
+}
+
+// childGone reports whether a pid no longer exists or is a zombie (some
+// container inits never reap orphans, leaving them as defunct entries).
+func childGone(pid string) bool {
+	b, err := os.ReadFile(filepath.Join("/proc", pid, "stat"))
+	if err != nil {
+		return true
+	}
+	i := strings.LastIndexByte(string(b), ')')
+	return i+2 < len(b) && b[i+2] == 'Z'
+}
+
+func TestLoadConfigRejectsArgsWithMultiLine(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("commands:\n  bad:\n    cmd: |\n      echo hi\n    args: [x]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadConfig(path); err == nil {
+		t.Error("loadConfig succeeded, want error for args with multi-line cmd")
 	}
 }

@@ -42,10 +42,29 @@ commands:
 | Field     | Meaning                                   |
 |-----------|-------------------------------------------|
 | `listen`  | bind address, default `:8080`             |
-| `cmd`     | executable (resolved via PATH)            |
-| `args`    | fixed args, optional                      |
+| `cmd`     | executable (resolved via PATH), or a multi-line shell block |
+| `args`    | fixed args, optional (not allowed with multi-line `cmd`) |
 | `dir`     | working directory, optional               |
 | `timeout` | per-command timeout, overrides `--timeout` |
+
+### Multi-line commands
+
+A `cmd` containing a newline (`|` block) runs as a shell script — GitHub Actions style:
+
+```yaml
+commands:
+  deploy:
+    cmd: |
+      cd /opt/app
+      ./deploy.sh --env prod
+      systemctl restart app
+    timeout: 300s
+```
+
+- executed as `sh -c` with `set -e` prepended: the first failing command stops the script
+- POSIX `sh` only — the image's busybox shell, no bash-isms (`[[`, arrays). `set -o pipefail` is **not** auto-enabled (dash aborts on it); add it inside the block yourself where supported
+- a timeout kills the whole process group, so children of the script can't outlive it
+- a single-line `cmd` stays a direct exec (no shell) — the `|` block is what opts into shell mode
 
 Token comes from the `CMD_LISTENER_TOKEN` env var (not the config file). Unset = auth disabled + warning log.
 
@@ -118,7 +137,8 @@ Notes:
 
 ## Security notes
 
-- `exec.Command(cmd, args...)` directly — no shell, no injection surface
+- single-line commands exec directly (`exec.Command(cmd, args...)`) — no shell
+- multi-line blocks run under `sh`; the script comes only from the trusted config, and the HTTP request body is still ignored, so remote callers can't inject anything
 - Commands are predefined in config; the request body is ignored
 - Output is capped at 1 MiB per stream
 - One worker process per request — no state shared between runs
