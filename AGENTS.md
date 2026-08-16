@@ -9,3 +9,9 @@
 - After installing anything, tell the user what was installed and why.
 - If the app listens on a port (e.g. dev server), tell the user which port to expose/map so they can access it.
 - Do not attempt `git push` in the sandbox — the `ssh` binary is missing (`cannot run ssh`). Finish the local sync on the working branch, then report that the user must push from the host.
+
+## Version Bumps
+- First read the `Versioning` section in `README.md`.
+- Tag new version `vX.Y.Z` always on `main`, never on `agent-working`.
+- Write compact release notes in `/caveman` style: what changed since the last tag.
+- Release notes are local-only — never commit them. Write them into `.releases/` (gitignored).
