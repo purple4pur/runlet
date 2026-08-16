@@ -1,0 +1,84 @@
+# cmd-listener
+
+Tiny HTTP server that runs **predefined** commands locally and returns the output, exit code, and elapsed time as JSON.
+
+- Single static binary (~7.5 MB), zero dependencies (Go stdlib only)
+- Commands are locked in a config file — HTTP callers can never inject args
+- Optional bearer-token auth
+- Per-command timeout + 1 MiB output cap per stream
+
+## Run
+
+```sh
+go build -o cmd-listener .
+CMD_LISTENER_TOKEN=secret ./cmd-listener -config config.json
+```
+
+Flags: `-config` (default `config.json`), `-timeout` (default command timeout, default `60s`).
+
+## Config
+
+```json
+{
+  "listen": ":8080",
+  "commands": {
+    "disk":   { "cmd": "df",   "args": ["-h"], "timeout": "5s" },
+    "backup": { "cmd": "/opt/backup.sh", "dir": "/opt", "timeout": "300s" }
+  }
+}
+```
+
+| Field     | Meaning                                   |
+|-----------|-------------------------------------------|
+| `listen`  | bind address, default `:8080`             |
+| `cmd`     | executable (resolved via PATH)            |
+| `args`    | fixed args, optional                      |
+| `dir`     | working directory, optional               |
+| `timeout` | per-command timeout, overrides `-timeout` |
+
+Token comes from the `CMD_LISTENER_TOKEN` env var (not the config file). Unset = auth disabled + warning log.
+
+## API
+
+| Endpoint           | Auth | Description                          |
+|--------------------|------|--------------------------------------|
+| `POST /run/{name}` | yes  | run command, returns result JSON     |
+| `GET /commands`    | yes  | list available command names         |
+| `GET /health`      | no   | liveness probe                       |
+
+Request: `curl -X POST -H "Authorization: Bearer $TOKEN" localhost:8080/run/disk`
+
+Response:
+
+```json
+{
+  "exit": 0,
+  "stdout": "Filesystem ...",
+  "stderr": "",
+  "ms": 42,
+  "killed": false,
+  "at": "2026-08-16T10:49:00Z",
+  "error": ""
+}
+```
+
+`killed: true` means the timeout hit and the process was killed (exit `-1`). `error` is set when the command failed to start (e.g. binary not found).
+
+## Docker
+
+```sh
+docker build -t cmd-listener .
+docker run -d -p 8080:8080 \
+  -e CMD_LISTENER_TOKEN=secret \
+  -v /path/to/config.json:/etc/cmd-listener/config.json:ro \
+  cmd-listener
+```
+
+Base image is `alpine:3.20` (not scratch) so commands can rely on busybox tools and a shell. If you only run static binaries, switch the final stage to `scratch` to shave ~4 MB.
+
+## Security notes
+
+- `exec.Command(cmd, args...)` directly — no shell, no injection surface
+- Commands are predefined in config; the request body is ignored
+- Output is capped at 1 MiB per stream
+- One worker process per request — no state shared between runs

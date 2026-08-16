@@ -1,0 +1,197 @@
+// Command listener: runs predefined commands triggered over HTTP.
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"os/exec"
+	"sort"
+	"strings"
+	"time"
+)
+
+// defaultCap caps each of stdout/stderr so a chatty command can't OOM the server.
+const defaultCap = 1 << 20 // 1 MiB
+
+type config struct {
+	Listen   string            `json:"listen"`
+	Commands map[string]command `json:"commands"`
+}
+
+type command struct {
+	Cmd     string   `json:"cmd"`
+	Args    []string `json:"args,omitempty"`
+	Dir     string   `json:"dir,omitempty"`
+	Timeout string   `json:"timeout,omitempty"`
+}
+
+type result struct {
+	Exit   int    `json:"exit"`
+	Stdout string `json:"stdout"`
+	Stderr string `json:"stderr"`
+	Ms     int64  `json:"ms"`
+	Killed bool   `json:"killed"`
+	At     string `json:"at"`
+	Error  string `json:"error,omitempty"`
+}
+
+type server struct {
+	cfg     *config
+	token   string
+	timeout time.Duration
+}
+
+func main() {
+	cfgPath := flag.String("config", "config.json", "path to config file")
+	defTimeout := flag.Duration("timeout", 60*time.Second, "default command timeout")
+	flag.Parse()
+
+	cfg, err := loadConfig(*cfgPath)
+	if err != nil {
+		log.Fatal(err)
+	}
+	s := &server{cfg: cfg, token: os.Getenv("CMD_LISTENER_TOKEN"), timeout: *defTimeout}
+	if s.token == "" {
+		log.Println("WARNING: CMD_LISTENER_TOKEN not set - auth disabled")
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health", s.handleHealth)
+	mux.HandleFunc("GET /commands", s.auth(s.handleCommands))
+	mux.HandleFunc("POST /run/{name}", s.auth(s.handleRun))
+
+	log.Printf("listening on %s", cfg.Listen)
+	log.Fatal(http.ListenAndServe(cfg.Listen, mux))
+}
+
+func loadConfig(path string) (*config, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var cfg config
+	if err := json.Unmarshal(b, &cfg); err != nil {
+		return nil, err
+	}
+	if cfg.Listen == "" {
+		cfg.Listen = ":8080"
+	}
+	if len(cfg.Commands) == 0 {
+		return nil, errors.New("config: no commands defined")
+	}
+	for name, c := range cfg.Commands {
+		if c.Cmd == "" {
+			return nil, fmt.Errorf("config: command %q missing cmd", name)
+		}
+		if c.Timeout != "" {
+			if _, err := time.ParseDuration(c.Timeout); err != nil {
+				return nil, fmt.Errorf("config: command %q: %v", name, err)
+			}
+		}
+	}
+	return &cfg, nil
+}
+
+// auth requires a bearer token unless none is configured.
+func (s *server) auth(next http.HandlerFunc) http.HandlerFunc {
+	if s.token == "" {
+		return next
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if subtle.ConstantTimeCompare([]byte(got), []byte(s.token)) != 1 {
+			writeErr(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (s *server) handleRun(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	c, ok := s.cfg.Commands[name]
+	if !ok {
+		writeErr(w, http.StatusNotFound, "unknown command")
+		return
+	}
+	timeout := s.timeout
+	if c.Timeout != "" {
+		timeout, _ = time.ParseDuration(c.Timeout) // validated in loadConfig
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
+
+	proc := exec.CommandContext(ctx, c.Cmd, c.Args...)
+	proc.Dir = c.Dir
+	out, errBuf := &cappedWriter{left: defaultCap}, &cappedWriter{left: defaultCap}
+	proc.Stdout, proc.Stderr = out, errBuf
+
+	start := time.Now()
+	runErr := proc.Run()
+
+	res := result{Ms: time.Since(start).Milliseconds(), At: start.UTC().Format(time.RFC3339)}
+	switch {
+	case runErr == nil:
+		res.Exit = 0
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		res.Exit = -1
+		res.Killed = true
+	default:
+		var ee *exec.ExitError
+		if errors.As(runErr, &ee) {
+			res.Exit = ee.ExitCode()
+		} else {
+			res.Exit = -1
+			res.Error = runErr.Error()
+		}
+	}
+	res.Stdout, res.Stderr = out.buf.String(), errBuf.buf.String()
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *server) handleCommands(w http.ResponseWriter, r *http.Request) {
+	names := make([]string, 0, len(s.cfg.Commands))
+	for n := range s.cfg.Commands {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	writeJSON(w, http.StatusOK, names)
+}
+
+func (s *server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func writeErr(w http.ResponseWriter, code int, msg string) {
+	writeJSON(w, code, map[string]string{"error": msg})
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(v)
+}
+
+// cappedWriter keeps the first left bytes of a stream, silently dropping the rest.
+type cappedWriter struct {
+	buf  bytes.Buffer
+	left int
+}
+
+func (w *cappedWriter) Write(p []byte) (int, error) {
+	n := len(p)
+	if n > w.left {
+		n = w.left
+	}
+	w.buf.Write(p[:n])
+	w.left -= n
+	return len(p), nil
+}
