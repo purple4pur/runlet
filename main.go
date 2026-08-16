@@ -54,11 +54,20 @@ type server struct {
 	timeout time.Duration
 }
 
+// version is injected at build time: -ldflags "-X main.version=<tag>".
+var version = "dev"
+
 func main() {
 	cfgPath := flag.String("config", "config.yaml", "path to config file")
 	defTimeout := flag.Duration("timeout", 60*time.Second, "default command timeout")
 	port := flag.Int("port", 0, "listen port (overrides config listen)")
+	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
+
+	if *showVersion {
+		fmt.Printf("runlet %s\n", version)
+		return
+	}
 
 	cfg, err := loadConfig(*cfgPath)
 	if err != nil {
@@ -77,7 +86,7 @@ func main() {
 	mux.HandleFunc("GET /commands", s.auth(s.handleCommands))
 	mux.HandleFunc("POST /run/{name}", s.auth(s.handleRun))
 
-	log.Printf("listening on %s", cfg.Listen)
+	log.Printf("runlet %s listening on %s", version, cfg.Listen)
 	log.Fatal(http.ListenAndServe(cfg.Listen, mux))
 }
 

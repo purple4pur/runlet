@@ -21,6 +21,20 @@ Flags (`-x` and `--x` same):
 | `--config`  | `config.yaml` | config file                     |
 | `--timeout` | `60s`         | default command timeout         |
 | `--port`    | from config   | listen port, overrides `listen` |
+| `--version` | -             | print version and exit          |
+
+## Versioning
+
+Version injected at build time via ldflags; default `dev`. Git tag on `main` is single source of truth:
+
+```sh
+git tag v0.1.0                    # on main
+go build -ldflags "-X main.version=v0.1.0" -o runlet .
+./runlet --version                # runlet v0.1.0
+docker build --build-arg VERSION=v0.1.0 -t runlet:v0.1.0 .
+```
+
+Same tag drives binary version and image tag. Startup log shows deployed version: `runlet v0.1.0 listening on :8080`.
 
 ## Config
 
