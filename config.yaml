@@ -1,0 +1,12 @@
+listen: ":8080"
+commands:
+  disk:
+    cmd: df
+    args: ["-h"]
+    timeout: 5s
+  ping:
+    cmd: ping
+    args: ["-c", "3", "8.8.8.8"]
+    timeout: 15s
+  uptime:
+    cmd: uptime

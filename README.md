@@ -2,7 +2,7 @@
 
 Tiny HTTP server that runs **predefined** commands locally and returns the output, exit code, and elapsed time as JSON.
 
-- Single static binary (~7.5 MB), zero dependencies (Go stdlib only)
+- Single static binary (~8 MB), stdlib + yaml.v3 only
 - Commands are locked in a config file — HTTP callers can never inject args
 - Optional bearer-token auth
 - Per-command timeout + 1 MiB output cap per stream
@@ -11,21 +11,32 @@ Tiny HTTP server that runs **predefined** commands locally and returns the outpu
 
 ```sh
 go build -o cmd-listener .
-CMD_LISTENER_TOKEN=secret ./cmd-listener -config config.json
+CMD_LISTENER_TOKEN=secret ./cmd-listener --config config.yaml
 ```
 
-Flags: `-config` (default `config.json`), `-timeout` (default command timeout, default `60s`).
+Flags (both `-x` and `--x` forms work):
+
+| Flag        | Default       | Meaning                          |
+|-------------|---------------|----------------------------------|
+| `--config`  | `config.yaml` | config file                      |
+| `--timeout` | `60s`         | default command timeout          |
+| `--port`    | from config   | listen port, overrides `listen`  |
 
 ## Config
 
-```json
-{
-  "listen": ":8080",
-  "commands": {
-    "disk":   { "cmd": "df",   "args": ["-h"], "timeout": "5s" },
-    "backup": { "cmd": "/opt/backup.sh", "dir": "/opt", "timeout": "300s" }
-  }
-}
+YAML only:
+
+```yaml
+listen: ":8080"
+commands:
+  disk:
+    cmd: df
+    args: ["-h"]
+    timeout: 5s
+  backup:
+    cmd: /opt/backup.sh
+    dir: /opt
+    timeout: 300s
 ```
 
 | Field     | Meaning                                   |
@@ -34,7 +45,7 @@ Flags: `-config` (default `config.json`), `-timeout` (default command timeout, d
 | `cmd`     | executable (resolved via PATH)            |
 | `args`    | fixed args, optional                      |
 | `dir`     | working directory, optional               |
-| `timeout` | per-command timeout, overrides `-timeout` |
+| `timeout` | per-command timeout, overrides `--timeout` |
 
 Token comes from the `CMD_LISTENER_TOKEN` env var (not the config file). Unset = auth disabled + warning log.
 
@@ -70,7 +81,7 @@ Response:
 docker build -t cmd-listener .
 docker run -d -p 8080:8080 \
   -e CMD_LISTENER_TOKEN=secret \
-  -v /path/to/config.json:/etc/cmd-listener/config.json:ro \
+  -v /path/to/config.yaml:/etc/cmd-listener/config.yaml:ro \
   cmd-listener
 ```
 

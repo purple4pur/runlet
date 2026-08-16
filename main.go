@@ -10,12 +10,16 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 // defaultCap caps each of stdout/stderr so a chatty command can't OOM the server.
@@ -50,13 +54,17 @@ type server struct {
 }
 
 func main() {
-	cfgPath := flag.String("config", "config.json", "path to config file")
+	cfgPath := flag.String("config", "config.yaml", "path to config file")
 	defTimeout := flag.Duration("timeout", 60*time.Second, "default command timeout")
+	port := flag.Int("port", 0, "listen port (overrides config listen)")
 	flag.Parse()
 
 	cfg, err := loadConfig(*cfgPath)
 	if err != nil {
 		log.Fatal(err)
+	}
+	if *port != 0 {
+		cfg.Listen = overridePort(cfg.Listen, *port)
 	}
 	s := &server{cfg: cfg, token: os.Getenv("CMD_LISTENER_TOKEN"), timeout: *defTimeout}
 	if s.token == "" {
@@ -78,7 +86,7 @@ func loadConfig(path string) (*config, error) {
 		return nil, err
 	}
 	var cfg config
-	if err := json.Unmarshal(b, &cfg); err != nil {
+	if err := yaml.Unmarshal(b, &cfg); err != nil {
 		return nil, err
 	}
 	if cfg.Listen == "" {
@@ -98,6 +106,15 @@ func loadConfig(path string) (*config, error) {
 		}
 	}
 	return &cfg, nil
+}
+
+// overridePort swaps the port in a listen address, keeping the host.
+func overridePort(listen string, port int) string {
+	host, _, err := net.SplitHostPort(listen)
+	if err != nil {
+		return fmt.Sprintf(":%d", port)
+	}
+	return net.JoinHostPort(host, strconv.Itoa(port))
 }
 
 // auth requires a bearer token unless none is configured.

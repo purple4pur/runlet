@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -167,5 +169,42 @@ func TestCommands(t *testing.T) {
 	want := []string{"chatty", "fail", "missing", "ok", "slow"}
 	if strings.Join(names, ",") != strings.Join(want, ",") {
 		t.Errorf("names = %v, want %v", names, want)
+	}
+}
+
+func TestLoadConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(`listen: ":9090"
+commands:
+  hi:
+    cmd: echo
+    args: [hello]
+    timeout: 3s
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Listen != ":9090" {
+		t.Errorf("listen = %q, want :9090", cfg.Listen)
+	}
+	c := cfg.Commands["hi"]
+	if c.Cmd != "echo" || len(c.Args) != 1 || c.Args[0] != "hello" || c.Timeout != "3s" {
+		t.Errorf("command = %+v, want echo hello with 3s timeout", c)
+	}
+}
+
+func TestOverridePort(t *testing.T) {
+	cases := []struct{ listen string; port int; want string }{
+		{":8080", 9090, ":9090"},
+		{"127.0.0.1:8080", 9090, "127.0.0.1:9090"},
+		{"8080", 9090, ":9090"},
+	}
+	for _, tc := range cases {
+		if got := overridePort(tc.listen, tc.port); got != tc.want {
+			t.Errorf("overridePort(%q, %d) = %q, want %q", tc.listen, tc.port, got, tc.want)
+		}
 	}
 }
