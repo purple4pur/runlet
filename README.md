@@ -1,11 +1,11 @@
 # cmd-listener
 
-Tiny HTTP server that runs **predefined** commands locally and returns the output, exit code, and elapsed time as JSON.
+HTTP server runs predefined local commands. Returns JSON: output, exit code, elapsed ms.
 
-- Single static binary (~8 MB), stdlib + yaml.v3 only
-- Commands are locked in a config file — HTTP callers can never inject args
-- Optional bearer-token auth
-- Per-command timeout + 1 MiB output cap per stream
+- static binary ~8 MB, stdlib + yaml.v3 only
+- commands locked in config — caller cannot inject
+- optional bearer-token auth
+- per-command timeout + 1 MiB output cap
 
 ## Run
 
@@ -14,13 +14,13 @@ go build -o cmd-listener .
 CMD_LISTENER_TOKEN=secret ./cmd-listener --config config.yaml
 ```
 
-Flags (both `-x` and `--x` forms work):
+Flags (`-x` and `--x` same):
 
-| Flag        | Default       | Meaning                          |
-|-------------|---------------|----------------------------------|
-| `--config`  | `config.yaml` | config file                      |
-| `--timeout` | `60s`         | default command timeout          |
-| `--port`    | from config   | listen port, overrides `listen`  |
+| Flag        | Default       | Meaning                         |
+| ----------- | ------------- | ------------------------------- |
+| `--config`  | `config.yaml` | config file                     |
+| `--timeout` | `60s`         | default command timeout         |
+| `--port`    | from config   | listen port, overrides `listen` |
 
 ## Config
 
@@ -39,17 +39,17 @@ commands:
     timeout: 300s
 ```
 
-| Field     | Meaning                                   |
-|-----------|-------------------------------------------|
-| `listen`  | bind address, default `:8080`             |
-| `cmd`     | executable (resolved via PATH), or a multi-line shell block |
+| Field     | Meaning                                                  |
+| --------- | -------------------------------------------------------- |
+| `listen`  | bind address, default `:8080`                            |
+| `cmd`     | executable (via PATH) or multi-line shell block          |
 | `args`    | fixed args, optional (not allowed with multi-line `cmd`) |
-| `dir`     | working directory, optional               |
-| `timeout` | per-command timeout, overrides `--timeout` |
+| `dir`     | working directory, optional                              |
+| `timeout` | per-command timeout, overrides `--timeout`               |
 
 ### Multi-line commands
 
-A `cmd` containing a newline (`|` block) runs as a shell script — GitHub Actions style:
+`cmd` with newline (`|` block) runs as shell script — GitHub Actions style:
 
 ```yaml
 commands:
@@ -61,20 +61,21 @@ commands:
     timeout: 300s
 ```
 
-- executed as `sh -c` with `set -e` prepended: the first failing command stops the script
-- POSIX `sh` only — the image's busybox shell, no bash-isms (`[[`, arrays). `set -o pipefail` is **not** auto-enabled (dash aborts on it); add it inside the block yourself where supported
-- a timeout kills the whole process group, so children of the script can't outlive it
-- a single-line `cmd` stays a direct exec (no shell) — the `|` block is what opts into shell mode
+- runs as `sh -c`, `set -e` prepended — first failing command stops script
+- POSIX `sh` only (busybox in image). No bash-isms (`[[`, arrays)
+- `set -o pipefail` NOT auto-enabled — dash aborts on it. Add inside block where supported
+- timeout kills whole process group — script children cannot outlive it
+- single-line `cmd` stays direct exec, no shell — `|` block opts into shell mode
 
-Token comes from the `CMD_LISTENER_TOKEN` env var (not the config file). Unset = auth disabled + warning log.
+Token from `CMD_LISTENER_TOKEN` env var, not config file. Unset = auth disabled + warning log.
 
 ## API
 
-| Endpoint           | Auth | Description                          |
-|--------------------|------|--------------------------------------|
-| `POST /run/{name}` | yes  | run command, returns result JSON     |
-| `GET /commands`    | yes  | list available command names         |
-| `GET /health`      | no   | liveness probe                       |
+| Endpoint           | Auth | Description                      |
+| ------------------ | ---- | -------------------------------- |
+| `POST /run/{name}` | yes  | run command, returns result JSON |
+| `GET /commands`    | yes  | list available command names     |
+| `GET /health`      | no   | liveness probe                   |
 
 Request: `curl -X POST -H "Authorization: Bearer $TOKEN" localhost:8080/run/disk`
 
@@ -92,7 +93,7 @@ Response:
 }
 ```
 
-`killed: true` means the timeout hit and the process was killed (exit `-1`). `error` is set when the command failed to start (e.g. binary not found).
+`killed: true` = timeout hit, process killed (exit `-1`). `error` set when command failed to start (binary not found).
 
 ## Docker
 
@@ -104,11 +105,11 @@ docker run -d -p 8080:8080 \
   cmd-listener
 ```
 
-Base image is `alpine:3.20` (not scratch) so commands can rely on busybox tools and a shell. If you only run static binaries, switch the final stage to `scratch` to shave ~4 MB.
+Base image `alpine:3.20`, not scratch — commands need busybox tools and shell. Only static binaries? Switch final stage to `scratch`, shave ~4 MB.
 
 ## Non-root
 
-The listener and every command it runs execute with the container's user. Run as non-root with `--user UID:GID`:
+Listener and commands run with container user. Non-root via `--user UID:GID`:
 
 ```sh
 docker run -d -p 8080:8080 --user 1000:1000 \
@@ -130,15 +131,29 @@ services:
       - /path/to/config.yaml:/etc/cmd-listener/config.yaml:ro
 ```
 
-Notes:
-- the image needs no writable files, so any UID/GID works out of the box
-- a mounted config must be readable by that user (`chmod 644` or `chown 1000:1000`)
-- commands needing root (e.g. `apt`) will fail with permission errors — that's the point
+- image needs no writable files — any UID/GID works
+- mounted config must be readable by that user (`chmod 644` or `chown 1000:1000`)
+- root-only commands (e.g. `apt`) fail — that is the point
 
 ## Security notes
 
 - single-line commands exec directly (`exec.Command(cmd, args...)`) — no shell
-- multi-line blocks run under `sh`; the script comes only from the trusted config, and the HTTP request body is still ignored, so remote callers can't inject anything
-- Commands are predefined in config; the request body is ignored
-- Output is capped at 1 MiB per stream
-- One worker process per request — no state shared between runs
+- multi-line blocks run under `sh` — script only from trusted config, request body ignored. Remote callers cannot inject
+- request body ignored — commands predefined in config
+- output capped 1 MiB per stream
+- one worker process per request — no shared state
+
+## Develop
+
+```sh
+go build -o cmd-listener .   # static binary
+go test ./...                # 16 tests: run, exit codes, auth, timeout, output cap, multi-line
+go vet ./...
+```
+
+Everything in `main.go` (config load, auth middleware, handlers, exec runner) + `main_test.go`. No internal packages — one file on purpose.
+
+- Go 1.22+ — method+wildcard mux (`POST /run/{name}`), `context.AfterFunc`
+- Linux-targeted — timeout kill uses `syscall.SysProcAttr{Setpgid}` + process-group SIGKILL. Not Windows-portable
+- zero-dep philosophy: stdlib + `yaml.v3` only, config parser is single external dep
+- multi-line blocks: POSIX `sh` + `set -e` — deliberate divergence from GitHub Actions (always shells `run:`); single-line stays direct exec for backward compatibility
