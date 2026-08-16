@@ -10,7 +10,7 @@ HTTP server runs predefined local commands. Returns JSON: output, exit code, ela
 ## Run
 
 ```sh
-go build -o runlet .
+make build
 RUNLET_TOKEN=secret ./runlet --config config.yaml
 ```
 
@@ -25,16 +25,22 @@ Flags (`-x` and `--x` same):
 
 ## Versioning
 
-Version injected at build time via ldflags; default `dev`. Git tag on `main` is single source of truth:
+Version from git, automatic. Tag on `main` = source of truth:
 
 ```sh
 git tag v0.1.0                    # on main
-go build -ldflags "-X main.version=v0.1.0" -o runlet .
+make build                        # binary, version from git describe
 ./runlet --version                # runlet v0.1.0
-docker build --build-arg VERSION=v0.1.0 -t runlet:v0.1.0 .
+make docker                       # image runlet:0.1.0
 ```
 
-Same tag drives binary version and image tag. Startup log shows deployed version: `runlet v0.1.0 listening on :8080`.
+Tag format `vX.Y.Z`. Binary keeps `v`, image tag drops it. `git describe --tags --always --dirty` drives both:
+
+- clean tag: binary `v0.1.0`, image `0.1.0`
+- commits past tag: binary `v0.1.0-2-g7f3a2c1`, image `0.1.0-2-g7f3a2c1` — exact provenance
+- dirty tree: `-dirty` suffix both
+
+Override: `make build VERSION=v0.2.0-rc1`. Manual: `go build -ldflags "-X main.version=<tag>" -o runlet .` (default `dev`). Startup log shows deployed version: `runlet v0.1.0 listening on :8080`.
 
 ## Config
 
@@ -112,14 +118,14 @@ Response:
 ## Docker
 
 ```sh
-docker build -t runlet .
+make docker        # versioned image from git tag
 docker run -d -p 8080:8080 \
   -e RUNLET_TOKEN=secret \
   -v /path/to/config.yaml:/etc/runlet/config.yaml:ro \
   runlet
 ```
 
-Base image `alpine:3.20`, not scratch — commands need busybox tools and shell. Only static binaries? Switch final stage to `scratch`, shave ~4 MB.
+Plain `docker build -t runlet .` = `dev` version. Base image `alpine:3.20`, not scratch — commands need busybox tools and shell. Only static binaries? Switch final stage to `scratch`, shave ~4 MB.
 
 ## Non-root
 
@@ -160,14 +166,15 @@ services:
 ## Develop
 
 ```sh
-go build -o runlet .   # static binary
-go test ./...                # 16 tests: run, exit codes, auth, timeout, output cap, multi-line
-go vet ./...
+make build         # static binary, version from git
+make test          # 16 tests
+make vet
+make docker        # versioned image
 ```
 
-Everything in `main.go` (config load, auth middleware, handlers, exec runner) + `main_test.go`. No internal packages — one file on purpose.
+Everything in `main.go` (config load, auth middleware, handlers, exec runner) + `main_test.go`. One file on purpose.
 
 - Go 1.22+ — method+wildcard mux (`POST /run/{name}`), `context.AfterFunc`
-- Linux-targeted — timeout kill uses `syscall.SysProcAttr{Setpgid}` + process-group SIGKILL. Not Windows-portable
-- zero-dep philosophy: stdlib + `yaml.v3` only, config parser is single external dep
+- Linux-only — timeout kill: `syscall.SysProcAttr{Setpgid}` + process-group SIGKILL. Not Windows-portable
+- deps: stdlib + `yaml.v3` only
 - multi-line blocks: POSIX `sh` + `set -e` — deliberate divergence from GitHub Actions (always shells `run:`); single-line stays direct exec for backward compatibility
