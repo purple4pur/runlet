@@ -87,6 +87,35 @@ docker run -d -p 8080:8080 \
 
 Base image is `alpine:3.20` (not scratch) so commands can rely on busybox tools and a shell. If you only run static binaries, switch the final stage to `scratch` to shave ~4 MB.
 
+## Non-root
+
+The listener and every command it runs execute with the container's user. Run as non-root with `--user UID:GID`:
+
+```sh
+docker run -d -p 8080:8080 --user 1000:1000 \
+  -e CMD_LISTENER_TOKEN=secret \
+  -v /path/to/config.yaml:/etc/cmd-listener/config.yaml:ro \
+  cmd-listener
+```
+
+```yaml
+# docker-compose.yml
+services:
+  cmd-listener:
+    image: cmd-listener
+    ports: ["8080:8080"]
+    user: "1000:1000"
+    environment:
+      - CMD_LISTENER_TOKEN=secret
+    volumes:
+      - /path/to/config.yaml:/etc/cmd-listener/config.yaml:ro
+```
+
+Notes:
+- the image needs no writable files, so any UID/GID works out of the box
+- a mounted config must be readable by that user (`chmod 644` or `chown 1000:1000`)
+- commands needing root (e.g. `apt`) will fail with permission errors — that's the point
+
 ## Security notes
 
 - `exec.Command(cmd, args...)` directly — no shell, no injection surface
