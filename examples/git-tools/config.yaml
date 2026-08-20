@@ -1,0 +1,17 @@
+listen: ":8080"
+commands:
+  git-status:
+    cmd: git
+    args: ["status", "--short"]
+    dir: /work/repo
+    timeout: 10s
+  http-head:
+    cmd: curl
+    args: ["-sI", "https://example.com"]
+    timeout: 10s
+  tools:
+    cmd: |
+      set -e
+      git --version
+      curl --version | head -1
+      jq --version

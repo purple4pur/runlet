@@ -127,6 +127,27 @@ docker run -d -p 8080:8080 \
 
 Plain `docker build -t runlet .` = `dev` version. Base image `alpine:3.20`, not scratch — commands need busybox tools and shell. Only static binaries? Switch final stage to `scratch`, shave ~4 MB.
 
+## Extend with your own image
+
+Image ships busybox basics only (no git, curl, etc.) — deliberate, keeps base light. Add tools via your own Dockerfile on top:
+
+```dockerfile
+FROM ghcr.io/purple4pur/runlet:1.0.0
+RUN apk add --no-cache git curl jq
+COPY config.yaml /etc/runlet/config.yaml
+```
+
+```sh
+docker build -t my-runlet .
+docker run -d -p 8080:8080 -e RUNLET_TOKEN=secret my-runlet
+```
+
+Runnable example: `examples/git-tools/`.
+
+- alpine = musl — host glibc binaries (apt-installed) will not run. Use `apk add` or static releases (kubectl, helm, ripgrep ship static)
+- arch must match image (amd64/arm64)
+- no package manager needed? Mount static binaries into an empty dir: `-v ~/tools:/usr/local/bin:ro`. Never mount over populated dirs (`/usr/bin`, `/bin`) — mounts replace, hiding image content
+
 ## Non-root
 
 Listener and commands run with container user. Non-root via `--user UID:GID`:
