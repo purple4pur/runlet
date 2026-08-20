@@ -87,7 +87,28 @@ func main() {
 	mux.HandleFunc("POST /run/{name}", s.auth(s.handleRun))
 
 	log.Printf("runlet %s listening on %s", version, cfg.Listen)
-	log.Fatal(http.ListenAndServe(cfg.Listen, mux))
+	log.Fatal(http.ListenAndServe(cfg.Listen, logRequests(mux)))
+}
+
+// logRequests logs every request: method, path, source address, status, duration.
+func logRequests(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(sw, r)
+		log.Printf("%s %s from %s -> %d %s (%s)", r.Method, r.URL.Path, r.RemoteAddr, sw.status, http.StatusText(sw.status), time.Since(start))
+	})
+}
+
+// statusWriter captures the response status code written by a handler.
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
 }
 
 func loadConfig(path string) (*config, error) {

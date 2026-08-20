@@ -15,3 +15,6 @@
 - Tag new version `vX.Y.Z` always on `main`, never on `agent-working`.
 - Write compact release notes in `/caveman` style: what changed since the last tag.
 - Release notes are local-only — never commit them. Write them into `.releases/` (gitignored).
+
+## Review Changes
+- "review changes" = run `/ponytail-review` on the `agent-working` diff vs `main` (`git diff main...agent-working`), then apply the findings.

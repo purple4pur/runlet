@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -37,7 +39,7 @@ func serve(t *testing.T, token string, cfg *config) *httptest.Server {
 	mux.HandleFunc("GET /health", s.handleHealth)
 	mux.HandleFunc("GET /commands", s.auth(s.handleCommands))
 	mux.HandleFunc("POST /run/{name}", s.auth(s.handleRun))
-	ts := httptest.NewServer(mux)
+	ts := httptest.NewServer(logRequests(mux))
 	t.Cleanup(ts.Close)
 	return ts
 }
@@ -298,3 +300,33 @@ func TestLoadConfigRejectsArgsWithMultiLine(t *testing.T) {
 		t.Error("loadConfig succeeded, want error for args with multi-line cmd")
 	}
 }
+
+func TestRequestLogging(t *testing.T) {
+	var buf bytes.Buffer
+	old := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(old)
+
+	ts := newTestServer(t, "")
+	resp, err := http.Get(ts.URL + "/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if _, status := post(t, ts.URL+"/run/nope", ""); status != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", status)
+	}
+
+	out := buf.String()
+	for _, want := range []string{
+		"GET /health from 127.0.0.1:",
+		"-> 200 OK (",
+		"POST /run/nope from 127.0.0.1:",
+		"-> 404 Not Found (",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log = %q, missing %q", out, want)
+		}
+	}
+}
+
