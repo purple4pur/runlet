@@ -1,6 +1,8 @@
 VERSION ?= $(shell git describe --tags --always --dirty)
 # docker image tag: no v prefix (v0.1.0 -> 0.1.0)
 IMAGE_TAG ?= $(VERSION:v%=%)
+# container engine: override with CONTAINER=podman
+CONTAINER ?= docker
 
 .PHONY: build test vet docker
 
@@ -14,5 +16,5 @@ vet:
 	go vet ./...
 
 docker:
-	docker build --build-arg VERSION=$(VERSION) -t runlet:$(IMAGE_TAG) .
-	docker tag runlet:$(IMAGE_TAG) runlet:latest
+	$(CONTAINER) build --build-arg VERSION=$(VERSION) -t runlet:$(IMAGE_TAG) .
+	$(CONTAINER) tag runlet:$(IMAGE_TAG) runlet:latest

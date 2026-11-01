@@ -37,7 +37,12 @@ func newTestServer(t *testing.T, token string) *httptest.Server {
 
 func serve(t *testing.T, token string, cfg *config) *httptest.Server {
 	t.Helper()
-	s := &server{cfg: cfg, token: token, timeout: testDefaultTimeout}
+	return serveLimit(t, cfg, token, testDefaultTimeout, 0)
+}
+
+func serveLimit(t *testing.T, cfg *config, token string, timeout time.Duration, maxConcurrent int) *httptest.Server {
+	t.Helper()
+	s := newServer(cfg, token, timeout, maxConcurrent)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.handleHealth)
 	mux.HandleFunc("GET /commands", s.auth(s.handleCommands))
@@ -132,6 +137,52 @@ func TestRunTimeout(t *testing.T) {
 	}
 	if res.Exit != -1 {
 		t.Errorf("exit = %d, want -1", res.Exit)
+	}
+}
+
+func TestRunConcurrencyLimit(t *testing.T) {
+	started := filepath.Join(t.TempDir(), "started")
+	cfg := &config{Commands: map[string]command{
+		"hold": {Cmd: fmt.Sprintf("touch %s\nsleep 30", started), Timeout: "500ms"},
+	}}
+	ts := serveLimit(t, cfg, "", testDefaultTimeout, 1)
+
+	first := make(chan error, 1)
+	go func() {
+		resp, err := http.Post(ts.URL+"/run/hold", "", nil)
+		if err == nil {
+			resp.Body.Close()
+		}
+		first <- err
+	}()
+
+	// Wait until the first run holds the only slot.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("first run did not start")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	resp, err := http.Post(ts.URL+"/run/hold", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Errorf("second run: status = %d, want 429", resp.StatusCode)
+	}
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+
+	// The slot is free again after the first run ends.
+	if _, status := post(t, ts.URL+"/run/hold", ""); status != http.StatusOK {
+		t.Errorf("after release: status = %d, want 200", status)
 	}
 }
 

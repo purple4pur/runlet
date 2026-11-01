@@ -53,6 +53,7 @@ type server struct {
 	cfg     *config
 	token   string
 	timeout time.Duration
+	sem     chan struct{} // run slots; nil means no limit
 }
 
 // version is injected at build time: -ldflags "-X main.version=<tag>".
@@ -61,6 +62,7 @@ var version = "dev"
 func main() {
 	cfgPath := flag.String("config", "config.yaml", "path to config file")
 	defTimeout := flag.Duration("timeout", 60*time.Second, "default command timeout")
+	maxConcurrent := flag.Int("max-concurrent", 4, "max concurrent command runs, 0 = unlimited")
 	port := flag.Int("port", 0, "listen port (overrides config listen)")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
@@ -72,6 +74,9 @@ func main() {
 	if *defTimeout <= 0 {
 		log.Fatal("--timeout must be positive")
 	}
+	if *maxConcurrent < 0 {
+		log.Fatal("--max-concurrent must not be negative")
+	}
 
 	cfg, err := loadConfig(*cfgPath)
 	if err != nil {
@@ -80,7 +85,7 @@ func main() {
 	if *port != 0 {
 		cfg.Listen = overridePort(cfg.Listen, *port)
 	}
-	s := &server{cfg: cfg, token: os.Getenv("RUNLET_TOKEN"), timeout: *defTimeout}
+	s := newServer(cfg, os.Getenv("RUNLET_TOKEN"), *defTimeout, *maxConcurrent)
 	if s.token == "" {
 		log.Println("WARNING: RUNLET_TOKEN not set - auth disabled")
 	}
@@ -99,6 +104,34 @@ func main() {
 	}
 	log.Printf("runlet %s listening on %s", version, cfg.Listen)
 	log.Fatal(srv.ListenAndServe())
+}
+
+// newServer builds a server. A maxConcurrent of 0 disables the run limit.
+func newServer(cfg *config, token string, timeout time.Duration, maxConcurrent int) *server {
+	s := &server{cfg: cfg, token: token, timeout: timeout}
+	if maxConcurrent > 0 {
+		s.sem = make(chan struct{}, maxConcurrent)
+	}
+	return s
+}
+
+// acquire reserves a run slot. It reports false when every slot is busy.
+func (s *server) acquire() bool {
+	if s.sem == nil {
+		return true
+	}
+	select {
+	case s.sem <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *server) release() {
+	if s.sem != nil {
+		<-s.sem
+	}
 }
 
 // logRequests logs every request: method, path, source address, status, duration.
@@ -201,6 +234,11 @@ func (s *server) handleRun(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "unknown command")
 		return
 	}
+	if !s.acquire() {
+		writeErr(w, http.StatusTooManyRequests, "too many concurrent runs")
+		return
+	}
+	defer s.release()
 	timeout := s.timeout
 	if c.Timeout != "" {
 		timeout, _ = time.ParseDuration(c.Timeout) // validated in loadConfig

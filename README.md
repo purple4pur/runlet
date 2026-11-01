@@ -6,6 +6,7 @@ HTTP server runs predefined local commands. Returns JSON: output, exit code, ela
 - commands locked in config — caller cannot inject
 - optional bearer-token auth
 - per-command timeout + 1 MiB output cap per stream
+- concurrent runs capped (`--max-concurrent`, default 4)
 
 ## Installation
 
@@ -78,10 +79,11 @@ Flags (`-x` and `--x` same):
 
 | Flag        | Default       | Meaning                         |
 | ----------- | ------------- | ------------------------------- |
-| `--config`  | `config.yaml` | config file                     |
-| `--timeout` | `60s`         | default command timeout         |
-| `--port`    | from config   | listen port, overrides `listen` |
-| `--version` | ------------- | print version and exit          |
+| `--config`         | `config.yaml` | config file                       |
+| `--timeout`        | `60s`         | default command timeout           |
+| `--max-concurrent` | `4`           | max concurrent runs, `0` = no cap |
+| `--port`           | from config   | listen port, overrides `listen`   |
+| `--version`        | ------------- | print version and exit            |
 
 ### API
 
@@ -108,9 +110,11 @@ Response:
 
 `killed: true` = timeout hit, process killed (exit `-1`). `truncated: true` = output hit the per-stream cap and was cut; the key is absent when the output fits. `error` appears only when the command failed to start (binary not found).
 
+Every run takes a slot. When all slots are busy, the server answers `429` with `{"error":"too many concurrent runs"}`. Set `--max-concurrent 0` to remove the cap.
+
 ## Docker
 
-Base image `alpine:3.20`, not scratch — commands need busybox tools and shell. Ships `bash`, `git`, and `curl` on top of busybox. Only static binaries? Switch final stage to `scratch`, shave ~4 MB.
+Base image `alpine:3.24`, not scratch — commands need busybox tools and shell. Ships `bash`, `git`, and `curl` on top of busybox. Only static binaries? Switch final stage to `scratch`, shave ~4 MB.
 
 ### docker run and compose
 
@@ -177,9 +181,9 @@ Runnable example: `examples/git-tools/` — mount a repository at `/work/repo` (
 
 ```sh
 make build         # static binary, version from git
-make test          # 18 tests
+make test          # full test suite
 make vet
-make docker        # versioned image
+make docker        # versioned image (CONTAINER=podman for podman)
 ```
 
 Everything in `main.go` (config load, auth middleware, handlers, exec runner) + `main_test.go`. One file on purpose.
