@@ -27,7 +27,7 @@ import (
 const defaultCap = 1 << 20 // 1 MiB
 
 type config struct {
-	Listen   string            `json:"listen"`
+	Listen   string             `json:"listen"`
 	Commands map[string]command `json:"commands"`
 }
 
@@ -67,6 +67,9 @@ func main() {
 	if *showVersion {
 		fmt.Printf("runlet %s\n", version)
 		return
+	}
+	if *defTimeout <= 0 {
+		log.Fatal("--timeout must be positive")
 	}
 
 	cfg, err := loadConfig(*cfgPath)
@@ -134,8 +137,21 @@ func loadConfig(path string) (*config, error) {
 			return nil, fmt.Errorf("config: command %q: args not allowed with multi-line cmd", name)
 		}
 		if c.Timeout != "" {
-			if _, err := time.ParseDuration(c.Timeout); err != nil {
+			d, err := time.ParseDuration(c.Timeout)
+			if err != nil {
 				return nil, fmt.Errorf("config: command %q: %v", name, err)
+			}
+			if d <= 0 {
+				return nil, fmt.Errorf("config: command %q: timeout must be positive", name)
+			}
+		}
+		if c.Dir != "" {
+			st, err := os.Stat(c.Dir)
+			if err != nil {
+				return nil, fmt.Errorf("config: command %q: dir: %v", name, err)
+			}
+			if !st.IsDir() {
+				return nil, fmt.Errorf("config: command %q: dir %q is not a directory", name, c.Dir)
 			}
 		}
 	}
@@ -190,21 +206,28 @@ func (s *server) handleRun(w http.ResponseWriter, r *http.Request) {
 	proc := exec.CommandContext(ctx, cmdName, cmdArgs...)
 	proc.Dir = c.Dir
 	proc.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// An escaped descendant (setsid, a daemonizer) leaves the process
+	// group and keeps the output pipes open. Without this bound, Wait
+	// blocks for as long as that descendant lives.
+	proc.WaitDelay = 5 * time.Second
 	out, errBuf := &cappedWriter{left: defaultCap}, &cappedWriter{left: defaultCap}
 	proc.Stdout, proc.Stderr = out, errBuf
 
-	// CommandContext kills only the direct process. Kill the whole group
-	// on timeout so script children can't outlive it — and so pipes held
-	// by them close, letting Run() return.
-	stopKill := context.AfterFunc(ctx, func() {
-		if proc.Process != nil {
-			syscall.Kill(-proc.Process.Pid, syscall.SIGKILL)
-		}
-	})
-
+	// Start before registering the kill callback: the callback reads the
+	// pid, and Command fills in Process only inside Start, so a
+	// concurrent read would race. CommandContext already kills the direct
+	// process; also kill the whole group so script children can't outlive
+	// the timeout and so pipes held by them close, letting Wait return.
 	start := time.Now()
-	runErr := proc.Run()
-	stopKill()
+	runErr := proc.Start()
+	if runErr == nil {
+		pid := proc.Process.Pid
+		stopKill := context.AfterFunc(ctx, func() {
+			syscall.Kill(-pid, syscall.SIGKILL)
+		})
+		runErr = proc.Wait()
+		stopKill()
+	}
 
 	res := result{Ms: time.Since(start).Milliseconds(), At: start.UTC().Format(time.RFC3339)}
 	switch {

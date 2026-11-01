@@ -208,7 +208,11 @@ commands:
 }
 
 func TestOverridePort(t *testing.T) {
-	cases := []struct{ listen string; port int; want string }{
+	cases := []struct {
+		listen string
+		port   int
+		want   string
+	}{
 		{":8080", 9090, ":9090"},
 		{"127.0.0.1:8080", 9090, "127.0.0.1:9090"},
 		{"8080", 9090, ":9090"},
@@ -303,6 +307,37 @@ func childGone(pid string) bool {
 	return i+2 < len(b) && b[i+2] == 'Z'
 }
 
+func TestLoadConfigRejectsNonPositiveTimeout(t *testing.T) {
+	for _, timeout := range []string{"0s", "-1s"} {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		body := "commands:\n  bad:\n    cmd: echo\n    timeout: " + timeout + "\n"
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := loadConfig(path); err == nil {
+			t.Errorf("timeout %q: loadConfig succeeded, want error", timeout)
+		}
+	}
+}
+
+func TestLoadConfigRejectsBadDir(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing")
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{missing, file} {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		body := "commands:\n  bad:\n    cmd: echo\n    dir: " + dir + "\n"
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := loadConfig(path); err == nil {
+			t.Errorf("dir %q: loadConfig succeeded, want error", dir)
+		}
+	}
+}
+
 func TestLoadConfigRejectsArgsWithMultiLine(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(path, []byte("commands:\n  bad:\n    cmd: |\n      echo hi\n    args: [x]\n"), 0o644); err != nil {
@@ -341,4 +376,3 @@ func TestRequestLogging(t *testing.T) {
 		}
 	}
 }
-
