@@ -160,6 +160,23 @@ func TestCappedWriter(t *testing.T) {
 	}
 }
 
+func getStatus(t *testing.T, url, token string) int {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode
+}
+
 func TestAuth(t *testing.T) {
 	ts := newTestServer(t, "secret")
 	if _, status := post(t, ts.URL+"/run/ok", ""); status != http.StatusUnauthorized {
@@ -184,6 +201,15 @@ func TestAuth(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("lowercase scheme: status = %d, want 200", resp.StatusCode)
+	}
+	if status := getStatus(t, ts.URL+"/commands", ""); status != http.StatusUnauthorized {
+		t.Errorf("/commands without token: status = %d, want 401", status)
+	}
+	if status := getStatus(t, ts.URL+"/commands", "secret"); status != http.StatusOK {
+		t.Errorf("/commands with token: status = %d, want 200", status)
+	}
+	if status := getStatus(t, ts.URL+"/health", ""); status != http.StatusOK {
+		t.Errorf("/health without token: status = %d, want 200", status)
 	}
 }
 
@@ -305,8 +331,10 @@ func TestRunMultiLineUsesBash(t *testing.T) {
 
 func TestRunMultiLineTimeoutKillsChildren(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "child.pid")
+	// A one-second budget still proves the kill, and gives bash time to
+	// start and write the pid file on a loaded runner.
 	cfg := &config{Commands: map[string]command{
-		"kid": {Cmd: fmt.Sprintf("sleep 30 &\necho $! > %s\nwait", pidFile)},
+		"kid": {Cmd: fmt.Sprintf("sleep 30 &\necho $! > %s\nwait", pidFile), Timeout: "1s"},
 	}}
 	ts := serve(t, "", cfg)
 
@@ -353,6 +381,53 @@ func TestLoadConfigRejectsNonPositiveTimeout(t *testing.T) {
 	}
 }
 
+func TestLoadConfigGuards(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want string // expected error substring, empty means success
+	}{
+		{"default listen", "commands:\n  hi:\n    cmd: echo\n", ""},
+		{"no commands", "listen: \":8080\"\n", "no commands defined"},
+		{"missing cmd", "commands:\n  bad:\n    args: [x]\n", "missing cmd"},
+	}
+	for _, tc := range cases {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(path, []byte(tc.body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := loadConfig(path)
+		if tc.want == "" {
+			if err != nil {
+				t.Errorf("%s: loadConfig error: %v", tc.name, err)
+				continue
+			}
+			if cfg.Listen != ":8080" {
+				t.Errorf("%s: listen = %q, want :8080", tc.name, cfg.Listen)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: error = %v, want %q", tc.name, err, tc.want)
+		}
+	}
+}
+
+func TestLoadConfigAcceptsMultiLine(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	body := "commands:\n  deploy:\n    cmd: |\n      echo one\n      echo two\n"
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Commands["deploy"].Cmd; !strings.Contains(got, "echo two") {
+		t.Errorf("cmd = %q, want the multi-line body preserved", got)
+	}
+}
+
 func TestLoadConfigRejectsBadDir(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing")
 	file := filepath.Join(t.TempDir(), "file")
@@ -376,8 +451,9 @@ func TestLoadConfigRejectsArgsWithMultiLine(t *testing.T) {
 	if err := os.WriteFile(path, []byte("commands:\n  bad:\n    cmd: |\n      echo hi\n    args: [x]\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadConfig(path); err == nil {
-		t.Error("loadConfig succeeded, want error for args with multi-line cmd")
+	_, err := loadConfig(path)
+	if err == nil || !strings.Contains(err.Error(), "args not allowed with multi-line cmd") {
+		t.Errorf("error = %v, want args-not-allowed error", err)
 	}
 }
 
