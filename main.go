@@ -39,13 +39,14 @@ type command struct {
 }
 
 type result struct {
-	Exit   int    `json:"exit"`
-	Stdout string `json:"stdout"`
-	Stderr string `json:"stderr"`
-	Ms     int64  `json:"ms"`
-	Killed bool   `json:"killed"`
-	At     string `json:"at"`
-	Error  string `json:"error,omitempty"`
+	Exit      int    `json:"exit"`
+	Stdout    string `json:"stdout"`
+	Stderr    string `json:"stderr"`
+	Truncated bool   `json:"truncated,omitempty"`
+	Ms        int64  `json:"ms"`
+	Killed    bool   `json:"killed"`
+	At        string `json:"at"`
+	Error     string `json:"error,omitempty"`
 }
 
 type server struct {
@@ -89,8 +90,15 @@ func main() {
 	mux.HandleFunc("GET /commands", s.auth(s.handleCommands))
 	mux.HandleFunc("POST /run/{name}", s.auth(s.handleRun))
 
+	srv := &http.Server{
+		Addr:              cfg.Listen,
+		Handler:           logRequests(mux),
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		// No WriteTimeout: a command may legitimately run for minutes.
+	}
 	log.Printf("runlet %s listening on %s", version, cfg.Listen)
-	log.Fatal(http.ListenAndServe(cfg.Listen, logRequests(mux)))
+	log.Fatal(srv.ListenAndServe())
 }
 
 // logRequests logs every request: method, path, source address, status, duration.
@@ -99,7 +107,9 @@ func logRequests(next http.Handler) http.Handler {
 		start := time.Now()
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(sw, r)
-		log.Printf("%s %s from %s -> %d %s (%s)", r.Method, r.URL.Path, r.RemoteAddr, sw.status, http.StatusText(sw.status), time.Since(start))
+		// Quote the path: net/url decodes %0d%0a into the path, so an
+		// unquoted request target can inject log lines.
+		log.Printf("%s %q from %s -> %d %s (%s)", r.Method, r.URL.Path, r.RemoteAddr, sw.status, http.StatusText(sw.status), time.Since(start))
 	})
 }
 
@@ -173,8 +183,10 @@ func (s *server) auth(next http.HandlerFunc) http.HandlerFunc {
 		return next
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if subtle.ConstantTimeCompare([]byte(got), []byte(s.token)) != 1 {
+		// RFC 9110: the auth scheme is case-insensitive.
+		scheme, cred, ok := strings.Cut(r.Header.Get("Authorization"), " ")
+		if !ok || !strings.EqualFold(scheme, "Bearer") ||
+			subtle.ConstantTimeCompare([]byte(cred), []byte(s.token)) != 1 {
 			writeErr(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
@@ -246,6 +258,7 @@ func (s *server) handleRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	res.Stdout, res.Stderr = out.buf.String(), errBuf.buf.String()
+	res.Truncated = out.dropped > 0 || errBuf.dropped > 0
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -272,15 +285,17 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	json.NewEncoder(w).Encode(v)
 }
 
-// cappedWriter keeps the first left bytes of a stream, silently dropping the rest.
+// cappedWriter keeps the first left bytes of a stream and counts the rest.
 type cappedWriter struct {
-	buf  bytes.Buffer
-	left int
+	buf     bytes.Buffer
+	left    int
+	dropped int
 }
 
 func (w *cappedWriter) Write(p []byte) (int, error) {
 	n := len(p)
 	if n > w.left {
+		w.dropped += n - w.left
 		n = w.left
 	}
 	w.buf.Write(p[:n])

@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -139,6 +141,23 @@ func TestOutputCap(t *testing.T) {
 	if len(res.Stdout) != defaultCap {
 		t.Errorf("stdout len = %d, want %d", len(res.Stdout), defaultCap)
 	}
+	if !res.Truncated {
+		t.Error("truncated = false, want true")
+	}
+}
+
+func TestCappedWriter(t *testing.T) {
+	w := &cappedWriter{left: 4}
+	n, err := w.Write([]byte("abcdef"))
+	if n != 6 || err != nil {
+		t.Fatalf("Write = %d, %v; want 6, nil", n, err)
+	}
+	if w.buf.String() != "abcd" {
+		t.Errorf("buf = %q, want %q", w.buf.String(), "abcd")
+	}
+	if w.dropped != 2 {
+		t.Errorf("dropped = %d, want 2", w.dropped)
+	}
 }
 
 func TestAuth(t *testing.T) {
@@ -151,6 +170,20 @@ func TestAuth(t *testing.T) {
 	}
 	if _, status := post(t, ts.URL+"/run/ok", "secret"); status != http.StatusOK {
 		t.Errorf("right token: status = %d, want 200", status)
+	}
+
+	req, err := http.NewRequest(http.MethodPost, ts.URL+"/run/ok", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "bearer secret")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("lowercase scheme: status = %d, want 200", resp.StatusCode)
 	}
 }
 
@@ -348,8 +381,26 @@ func TestLoadConfigRejectsArgsWithMultiLine(t *testing.T) {
 	}
 }
 
+// syncBuffer is a bytes.Buffer safe for concurrent writes and reads.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 func TestRequestLogging(t *testing.T) {
-	var buf bytes.Buffer
+	var buf syncBuffer
 	old := log.Writer()
 	log.SetOutput(&buf)
 	defer log.SetOutput(old)
@@ -366,13 +417,38 @@ func TestRequestLogging(t *testing.T) {
 
 	out := buf.String()
 	for _, want := range []string{
-		"GET /health from 127.0.0.1:",
+		`GET "/health" from 127.0.0.1:`,
 		"-> 200 OK (",
-		"POST /run/nope from 127.0.0.1:",
+		`POST "/run/nope" from 127.0.0.1:`,
 		"-> 404 Not Found (",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("log = %q, missing %q", out, want)
 		}
+	}
+
+	// A percent-encoded CRLF must not start a new log line.
+	conn, err := net.Dial("tcp", strings.TrimPrefix(ts.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	raw := "GET /a%0d%0aFAKE%20LINE HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+	if _, err := conn.Write([]byte(raw)); err != nil {
+		t.Fatal(err)
+	}
+	conn.Read(make([]byte, 512))
+
+	want := `/a\r\nFAKE LINE`
+	deadline := time.Now().Add(2 * time.Second)
+	for !strings.Contains(buf.String(), want) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	out = buf.String()
+	if !strings.Contains(out, want) {
+		t.Errorf("log = %q, missing escaped path %q", out, want)
+	}
+	if strings.Contains(out, "\nFAKE") {
+		t.Errorf("log = %q, forged line present", out)
 	}
 }
