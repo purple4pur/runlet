@@ -5,7 +5,7 @@ HTTP server runs predefined local commands. Returns JSON: output, exit code, ela
 - static binary ~8 MB, stdlib + yaml.v3 only
 - commands locked in config — caller cannot inject
 - optional bearer-token auth
-- per-command timeout + 1 MiB output cap
+- per-command timeout + 1 MiB output cap per stream
 
 ## Installation
 
@@ -102,12 +102,11 @@ Response:
   "stderr": "",
   "ms": 42,
   "killed": false,
-  "at": "2026-08-16T10:49:00Z",
-  "error": ""
+  "at": "2026-08-16T10:49:00Z"
 }
 ```
 
-`killed: true` = timeout hit, process killed (exit `-1`). `error` set when command failed to start (binary not found).
+`killed: true` = timeout hit, process killed (exit `-1`). `truncated: true` = output hit the per-stream cap and was cut; the key is absent when the output fits. `error` appears only when the command failed to start (binary not found).
 
 ## Docker
 
@@ -166,7 +165,7 @@ docker build -t my-runlet .
 docker run -d -p 8080:8080 -e RUNLET_TOKEN=secret my-runlet
 ```
 
-Runnable example: `examples/git-tools/`.
+Runnable example: `examples/git-tools/` — mount a repository at `/work/repo` (`-v /path/to/repo:/work/repo`) for the `git-status` command.
 
 - alpine = musl — host glibc binaries (apt-installed) will not run. Use `apk add` or static releases (e.g. kubectl, helm, ripgrep ship static)
 - arch must match image (amd64/arm64)
