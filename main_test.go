@@ -25,6 +25,7 @@ func newTestServer(t *testing.T, token string) *httptest.Server {
 			"slow":     {Cmd: "sleep", Args: []string{"2"}},
 			"chatty":   {Cmd: "sh", Args: []string{"-c", "dd if=/dev/zero bs=1048576 count=3 2>/dev/null | tr '\\0' 'a'"}, Timeout: "10s"},
 			"missing":  {Cmd: "definitely-not-a-real-binary-xyz"},
+			"bashism":  {Cmd: "if [[ 1 == 1 ]]; then\n  echo yes\nfi", Timeout: "5s"},
 			"multi":    {Cmd: "echo one\necho two", Timeout: "5s"},
 			"failfast": {Cmd: "echo start\nexit 7\necho never", Timeout: "5s"},
 			"pipe":     {Cmd: "false | cat\n", Timeout: "5s"},
@@ -176,7 +177,7 @@ func TestCommands(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&names); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"chatty", "fail", "failfast", "missing", "multi", "ok", "pipe", "slow"}
+	want := []string{"bashism", "chatty", "fail", "failfast", "missing", "multi", "ok", "pipe", "slow"}
 	if strings.Join(names, ",") != strings.Join(want, ",") {
 		t.Errorf("names = %v, want %v", names, want)
 	}
@@ -244,13 +245,24 @@ func TestRunMultiLineFailsFast(t *testing.T) {
 	}
 }
 
-func TestRunMultiLinePipePosix(t *testing.T) {
-	// POSIX sh: a pipeline reports the last command's exit code. pipefail is
-	// not auto-enabled because dash would abort the whole script for it.
+func TestRunMultiLinePipeLastCommandWins(t *testing.T) {
+	// bash without pipefail: a pipeline reports the last command's exit code.
+	// pipefail is opt-in, so a failing stage does not fail the script by
+	// default.
 	ts := newTestServer(t, "")
 	res, _ := post(t, ts.URL+"/run/pipe", "")
 	if res.Exit != 0 {
 		t.Fatalf("exit = %d, want 0 (last command in pipeline wins); res=%+v", res.Exit, res)
+	}
+}
+
+func TestRunMultiLineUsesBash(t *testing.T) {
+	// [[ ]] is a bash builtin; busybox sh rejects it. A passing block proves
+	// the default shell is bash.
+	ts := newTestServer(t, "")
+	res, _ := post(t, ts.URL+"/run/bashism", "")
+	if res.Exit != 0 || res.Stdout != "yes\n" {
+		t.Fatalf("exit = %d, stdout = %q, want 0, %q (bash required); res=%+v", res.Exit, res.Stdout, "yes\n", res)
 	}
 }
 

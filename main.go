@@ -182,10 +182,10 @@ func (s *server) handleRun(w http.ResponseWriter, r *http.Request) {
 
 	cmdName, cmdArgs := c.Cmd, c.Args
 	if strings.Contains(c.Cmd, "\n") {
-		// GitHub Actions style block: sh -c with fail-on-first-error.
-		// pipefail is not POSIX and dash exits the script on it, so
-		// it's left to the block author.
-		cmdName, cmdArgs = "sh", []string{"-c", "set -e\n" + c.Cmd}
+		// GitHub Actions style block: bash -c with fail-on-first-error.
+		// pipefail stays opt-in: without it a pipeline exits with the
+		// status of its last command, which is what bash does natively.
+		cmdName, cmdArgs = "bash", []string{"-c", "set -e\n" + c.Cmd}
 	}
 	proc := exec.CommandContext(ctx, cmdName, cmdArgs...)
 	proc.Dir = c.Dir

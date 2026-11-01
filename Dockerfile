@@ -9,6 +9,8 @@ RUN CGO_ENABLED=0 GOPROXY=$GOPROXY go build -ldflags="-s -w -X main.version=$VER
 
 # alpine (not scratch): commands defined in config need real tools (busybox, shell)
 FROM alpine:3.20
+# common tools most command sets touch; cached as one layer to keep rebuilds cheap
+RUN apk add --no-cache bash git curl
 COPY --from=build /runlet /usr/local/bin/runlet
 COPY config.yaml /etc/runlet/config.yaml
 EXPOSE 8080

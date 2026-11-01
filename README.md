@@ -60,9 +60,9 @@ commands:
     timeout: 300s
 ```
 
-- runs as `sh -c`, `set -e` prepended — first failing command stops script
-- POSIX `sh` only (busybox in image). No bash-isms (`[[`, arrays)
-- `set -o pipefail` NOT auto-enabled — dash aborts on it. Add inside block where supported
+- runs as `bash -c`, `set -e` prepended — first failing command stops script
+- bash must be found on PATH: the Docker image ships it, a bare binary host needs `bash` installed
+- `set -o pipefail` NOT auto-enabled — a pipeline exits with its last command's status. Add it inside the block when an early failing stage must fail the script
 - timeout kills whole process group — script children cannot outlive it
 - single-line `cmd` stays direct exec, no shell — `|` block opts into shell mode
 
@@ -111,7 +111,7 @@ Response:
 
 ## Docker
 
-Base image `alpine:3.20`, not scratch — commands need busybox tools and shell. Only static binaries? Switch final stage to `scratch`, shave ~4 MB.
+Base image `alpine:3.20`, not scratch — commands need busybox tools and shell. Ships `bash`, `git`, and `curl` on top of busybox. Only static binaries? Switch final stage to `scratch`, shave ~4 MB.
 
 ### docker run and compose
 
@@ -153,11 +153,11 @@ docker run -d -p 8080:8080 --user 1000:1000 \
 
 ### Extend the image
 
-Image ships busybox basics only (no git, curl, etc.) — deliberate, keeps base light. Add tools via your own Dockerfile on top:
+The image ships busybox, `bash`, `git`, and `curl`. Add other tools via your own Dockerfile on top:
 
 ```dockerfile
 FROM ghcr.io/purple4pur/runlet:1.0.0
-RUN apk add --no-cache git curl jq
+RUN apk add --no-cache jq
 COPY config.yaml /etc/runlet/config.yaml
 ```
 
@@ -178,7 +178,7 @@ Runnable example: `examples/git-tools/`.
 
 ```sh
 make build         # static binary, version from git
-make test          # 17 tests
+make test          # 18 tests
 make vet
 make docker        # versioned image
 ```
@@ -188,7 +188,7 @@ Everything in `main.go` (config load, auth middleware, handlers, exec runner) + 
 - Go 1.22+ — method+wildcard mux (`POST /run/{name}`), `context.AfterFunc`
 - Linux-only — timeout kill: `syscall.SysProcAttr{Setpgid}` + process-group SIGKILL. Not Windows-portable
 - deps: stdlib + `yaml.v3` only
-- multi-line blocks: POSIX `sh` + `set -e` — deliberate divergence from GitHub Actions (always shells `run:`); single-line stays direct exec for backward compatibility
+- multi-line blocks: `bash -c` + `set -e` — bash-isms (`[[`, arrays, `pipefail`) are allowed. Single-line `cmd` stays direct exec for backward compatibility
 
 ### Versioning
 
