@@ -32,7 +32,7 @@ jobs:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
-          # binary keeps v (v0.1.0), image tags drop it (0.1.0, latest)
+          # binary keeps v (v1.0.0), image tags drop it (1.0.0, latest)
           build-args: |
             VERSION=${{ github.ref_name }}
           cache-from: type=gha
@@ -40,3 +40,22 @@ jobs:
           tags: |
             ghcr.io/${{ github.repository }}:${{ steps.version.outputs.tag }}
             ghcr.io/${{ github.repository }}:latest
+
+  # GitHub writes the notes from merged PRs and commits. Local caveman notes in
+  # .releases/ stay out of the repo, so CI cannot read them.
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: create release for the pushed tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "release $TAG already exists, skip"
+            exit 0
+          fi
+          gh release create "$TAG" --title "$TAG" --generate-notes --verify-tag
