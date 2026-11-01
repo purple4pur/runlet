@@ -53,9 +53,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
         run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
+          # no checkout in this job, so gh cannot infer the repo from a remote
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             echo "release $TAG already exists, skip"
             exit 0
           fi
-          gh release create "$TAG" --title "$TAG" --generate-notes --verify-tag
+          gh release create "$TAG" --repo "$REPO" --title "$TAG" --generate-notes --verify-tag
